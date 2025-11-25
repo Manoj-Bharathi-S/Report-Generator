@@ -1,11 +1,13 @@
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 import pandas as pd
+import matplotlib
+matplotlib.use("TkAgg") # Force Matplotlib to use Tkinter backend
 import matplotlib.pyplot as plt
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from openpyxl import Workbook
 from openpyxl.utils.dataframe import dataframe_to_rows
-from openpyxl.styles import Font, PatternFill, Alignment
+from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.drawing.image import Image as XLImage
 import io
 import os
@@ -13,234 +15,298 @@ import os
 class ExcelReportApp:
     def __init__(self, root):
         self.root = root
-        self.root.title("Excel Report Generator")
-        self.root.geometry("1000x700")
+        self.root.title("Excel Analytics Dashboard v3.0")
+        self.root.geometry("1300x850")
 
-        # Data placeholders
+        # --- State Variables ---
         self.df = None
         self.pivot_df = None
-        self.file_path = None
-
-        # --- UI Layout ---
+        self.current_fig = None
         
-        # 1. Control Panel (Top)
-        control_frame = tk.Frame(root, pady=10, padx=10, bg="#f0f0f0")
-        control_frame.pack(fill=tk.X)
+        # Toggles
+        self.show_data_var = tk.BooleanVar(value=True)
+        self.show_stats_var = tk.BooleanVar(value=True)
 
-        self.btn_load = tk.Button(control_frame, text="1. Load CSV", command=self.load_csv, bg="#4CAF50", fg="white", font=("Arial", 10, "bold"))
-        self.btn_load.pack(side=tk.LEFT, padx=5)
-
-        self.lbl_file = tk.Label(control_frame, text="No file loaded", bg="#f0f0f0", fg="#333")
-        self.lbl_file.pack(side=tk.LEFT, padx=10)
-
-        self.btn_export = tk.Button(control_frame, text="2. Export to Excel", command=self.export_excel, bg="#2196F3", fg="white", font=("Arial", 10, "bold"), state=tk.DISABLED)
-        self.btn_export.pack(side=tk.RIGHT, padx=5)
-
-        # 2. Split View (Left: Stats/Data, Right: Charts)
-        content_frame = tk.Frame(root, padx=10, pady=10)
-        content_frame.pack(fill=tk.BOTH, expand=True)
-
-        # Left Side
-        left_frame = tk.Frame(content_frame, width=400)
-        left_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-
-        tk.Label(left_frame, text="Data Summary", font=("Arial", 12, "bold")).pack(anchor="w")
-        self.txt_summary = tk.Text(left_frame, height=10, width=50, bg="#FAFAFA")
-        self.txt_summary.pack(fill=tk.X, pady=5)
-
-        tk.Label(left_frame, text="Data Preview (First 50 rows)", font=("Arial", 12, "bold")).pack(anchor="w", pady=(10, 0))
+        # --- GUI Layout ---
         
-        # Treeview for Data Preview
-        self.tree_frame = tk.Frame(left_frame)
-        self.tree_frame.pack(fill=tk.BOTH, expand=True)
-        self.tree = ttk.Treeview(self.tree_frame, show="headings")
-        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        # 1. Top Control Bar (Dark Theme)
+        top_bar = tk.Frame(root, bg="#2c3e50", pady=10, padx=15)
+        top_bar.pack(fill=tk.X)
+
+        # File Buttons
+        btn_load = tk.Button(top_bar, text="📂 1. Load CSV", command=self.load_csv, bg="#27ae60", fg="white", font=("Segoe UI", 10, "bold"), padx=10)
+        btn_load.pack(side=tk.LEFT, padx=(0, 10))
+
+        self.btn_export = tk.Button(top_bar, text="💾 3. Export Excel", command=self.export_excel, bg="#2980b9", fg="white", font=("Segoe UI", 10, "bold"), padx=10, state=tk.DISABLED)
+        self.btn_export.pack(side=tk.LEFT, padx=(0, 20))
+
+        # View Toggles (Checkboxes)
+        # Using a Frame to hold checkboxes for better styling
+        toggle_frame = tk.Frame(top_bar, bg="#2c3e50")
+        toggle_frame.pack(side=tk.LEFT)
+
+        chk_preview = tk.Checkbutton(toggle_frame, text="Show Data Preview", variable=self.show_data_var, 
+                                     command=self.toggle_preview, bg="#2c3e50", fg="white", selectcolor="#34495e", activebackground="#2c3e50", activeforeground="white")
+        chk_preview.pack(side=tk.LEFT, padx=10)
+
+        chk_stats = tk.Checkbutton(toggle_frame, text="Show Statistics (Min/Max/Std)", variable=self.show_stats_var, 
+                                   command=self.toggle_stats, bg="#2c3e50", fg="white", selectcolor="#34495e", activebackground="#2c3e50", activeforeground="white")
+        chk_stats.pack(side=tk.LEFT, padx=10)
+
+        # Status Label
+        self.lbl_status = tk.Label(top_bar, text="Ready", bg="#2c3e50", fg="#bdc3c7", font=("Segoe UI", 9, "italic"))
+        self.lbl_status.pack(side=tk.RIGHT)
+
+        # 2. Main Split Container
+        self.main_split = tk.PanedWindow(root, orient=tk.HORIZONTAL, sashwidth=6, bg="#bdc3c7")
+        self.main_split.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+
+        # --- LEFT PANEL (Settings & Data) ---
+        self.left_panel = tk.Frame(self.main_split, bg="white", width=450)
+        self.main_split.add(self.left_panel)
+
+        # Analysis Config Section
+        config_frame = tk.LabelFrame(self.left_panel, text="2. Analysis Configuration", font=("Segoe UI", 11, "bold"), padx=15, pady=15, bg="white")
+        config_frame.pack(fill=tk.X, padx=10, pady=10)
+
+        tk.Label(config_frame, text="Group By (Category):", bg="white").pack(anchor="w")
+        self.cb_cat = ttk.Combobox(config_frame, state="readonly")
+        self.cb_cat.pack(fill=tk.X, pady=5)
+
+        tk.Label(config_frame, text="Calculate Value (Numeric):", bg="white").pack(anchor="w")
+        self.cb_val = ttk.Combobox(config_frame, state="readonly")
+        self.cb_val.pack(fill=tk.X, pady=5)
+
+        tk.Label(config_frame, text="Operation:", bg="white").pack(anchor="w")
+        self.cb_agg = ttk.Combobox(config_frame, values=["Sum", "Average", "Count", "Max", "Min"], state="readonly")
+        self.cb_agg.current(0)
+        self.cb_agg.pack(fill=tk.X, pady=5)
+
+        btn_run = tk.Button(config_frame, text="GENERATE CHART", command=self.generate_analysis, bg="#e67e22", fg="white", font=("Segoe UI", 10, "bold"))
+        btn_run.pack(fill=tk.X, pady=15)
+
+        # Data Preview Section (Collapsible)
+        self.preview_container = tk.Frame(self.left_panel, bg="white")
+        self.preview_container.pack(fill=tk.BOTH, expand=True, padx=10, pady=(0, 10))
         
-        scrollbar = ttk.Scrollbar(self.tree_frame, orient="vertical", command=self.tree.yview)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        self.tree.configure(yscrollcommand=scrollbar.set)
-
-        # Right Side (Charts)
-        right_frame = tk.Frame(content_frame, bg="white", relief=tk.RIDGE, borderwidth=2)
-        right_frame.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True, padx=(10, 0))
-
-        tk.Label(right_frame, text="Analysis Visualization", bg="white", font=("Arial", 12, "bold")).pack(pady=5)
+        tk.Label(self.preview_container, text="Data Preview", font=("Segoe UI", 10, "bold"), bg="white").pack(anchor="w")
         
-        self.chart_frame = tk.Frame(right_frame, bg="white")
-        self.chart_frame.pack(fill=tk.BOTH, expand=True)
+        # Treeview setup
+        tree_frame = tk.Frame(self.preview_container)
+        tree_frame.pack(fill=tk.BOTH, expand=True)
+        
+        self.tree = ttk.Treeview(tree_frame, show="headings")
+        vsb = ttk.Scrollbar(tree_frame, orient="vertical", command=self.tree.yview)
+        hsb = ttk.Scrollbar(tree_frame, orient="horizontal", command=self.tree.xview)
+        self.tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        
+        vsb.pack(side=tk.RIGHT, fill=tk.Y)
+        hsb.pack(side=tk.BOTTOM, fill=tk.X)
+        self.tree.pack(fill=tk.BOTH, expand=True)
 
+
+        # --- RIGHT PANEL (Stats & Visuals) ---
+        self.right_panel = tk.Frame(self.main_split, bg="#f5f6fa")
+        self.main_split.add(self.right_panel)
+
+        # Statistics Section (Collapsible)
+        self.stats_container = tk.Frame(self.right_panel, bg="#f5f6fa", height=150)
+        self.stats_container.pack(fill=tk.X, padx=10, pady=10)
+        self.stats_container.pack_propagate(False) # Stop it from shrinking
+
+        tk.Label(self.stats_container, text="Statistical Summary", font=("Segoe UI", 11, "bold"), bg="#f5f6fa", fg="#333").pack(anchor="w")
+        
+        self.txt_stats = tk.Text(self.stats_container, height=6, bg="white", font=("Consolas", 9), relief=tk.FLAT)
+        self.txt_stats.pack(fill=tk.BOTH, expand=True, pady=5)
+
+        # Chart Section
+        self.chart_container = tk.Frame(self.right_panel, bg="white", relief=tk.RIDGE, bd=1)
+        self.chart_container.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        self.placeholder_lbl = tk.Label(self.chart_container, text="Chart Area", bg="white", fg="#95a5a6")
+        self.placeholder_lbl.place(relx=0.5, rely=0.5, anchor="center")
+
+        # Initial Toggle State check
+        self.toggle_preview()
+        self.toggle_stats()
+
+    # --- Toggling Functions ---
+    def toggle_preview(self):
+        if self.show_data_var.get():
+            self.preview_container.pack(fill=tk.BOTH, expand=True, padx=10, pady=(0, 10))
+        else:
+            self.preview_container.pack_forget()
+
+    def toggle_stats(self):
+        if self.show_stats_var.get():
+            self.stats_container.pack(fill=tk.X, padx=10, pady=10, before=self.chart_container)
+        else:
+            self.stats_container.pack_forget()
+
+    # --- Core Logic ---
     def load_csv(self):
         file_path = filedialog.askopenfilename(filetypes=[("CSV Files", "*.csv")])
-        if not file_path:
-            return
+        if not file_path: return
 
         try:
             self.df = pd.read_csv(file_path)
-            self.file_path = file_path
-            self.lbl_file.config(text=os.path.basename(file_path))
-            
-            # Reset UI
-            self.update_summary_stats()
-            self.update_preview()
-            self.generate_pivot_and_chart()
-            self.btn_export.config(state=tk.NORMAL)
-            
-        except Exception as e:
-            messagebox.showerror("Error", f"Failed to load CSV: {e}")
+            self.lbl_status.config(text=f"Loaded: {os.path.basename(file_path)}")
 
-    def update_summary_stats(self):
-        """Generates text-based summary statistics."""
-        if self.df is None:
-            return
-        
-        stats = self.df.describe().to_string()
-        rows, cols = self.df.shape
-        
-        summary_text = f"Rows: {rows} | Columns: {cols}\n\n"
-        summary_text += "--- Numerical Statistics ---\n"
-        summary_text += stats
-        
-        self.txt_summary.delete(1.0, tk.END)
-        self.txt_summary.insert(tk.END, summary_text)
+            cols = list(self.df.columns)
+            
+            # Numeric columns for Value dropdown
+            self.df_numeric = self.df.select_dtypes(include=['number'])
+            num_cols = list(self.df_numeric.columns)
+            
+            # If no numeric columns found, fallback to all
+            if not num_cols: num_cols = cols
+
+            # Update Dropdowns
+            self.cb_cat['values'] = cols
+            self.cb_val['values'] = num_cols
+            
+            if cols: self.cb_cat.current(0)
+            if num_cols: self.cb_val.current(0)
+
+            # Update Data Preview
+            self.update_preview()
+            
+            # Update Statistics
+            self.update_statistics()
+
+            self.btn_export.config(state=tk.DISABLED) # Reset export
+            messagebox.showinfo("Success", "File loaded. Check Statistics and Preview.")
+
+        except Exception as e:
+            messagebox.showerror("Error", f"Failed to load file: {e}")
 
     def update_preview(self):
-        """Updates the Treeview with the first few rows."""
-        # Clear old data
-        for i in self.tree.get_children():
-            self.tree.delete(i)
+        self.tree.delete(*self.tree.get_children())
+        self.tree["columns"] = list(self.df.columns)
         
-        # Set columns
-        cols = list(self.df.columns)
-        self.tree["columns"] = cols
-        for col in cols:
+        for col in self.df.columns:
             self.tree.heading(col, text=col)
             self.tree.column(col, width=100)
-
-        # Add rows (limit to 50 for performance)
-        for _, row in self.df.head(50).iterrows():
+        
+        # Insert first 100 rows
+        for _, row in self.df.head(100).iterrows():
             self.tree.insert("", "end", values=list(row))
 
-    def generate_pivot_and_chart(self):
-        """
-        Smartly attempts to create a pivot table and chart.
-        It looks for a text column to group by and a numeric column to sum.
-        """
-        # clear previous chart
-        for widget in self.chart_frame.winfo_children():
-            widget.destroy()
+    def update_statistics(self):
+        if self.df is None: return
+        
+        # Generate describe() string
+        stats = self.df.describe().to_string()
+        
+        # Get shape
+        rows, cols = self.df.shape
+        header = f"Dataset Dimensions: {rows} Rows x {cols} Columns\n"
+        header += "-" * 50 + "\n"
+        
+        self.txt_stats.delete(1.0, tk.END)
+        self.txt_stats.insert(tk.END, header + stats)
 
-        # Identify categorical and numerical columns
-        cat_cols = self.df.select_dtypes(include=['object']).columns
-        num_cols = self.df.select_dtypes(include=['number']).columns
+    def generate_analysis(self):
+        if self.df is None: return
 
-        if len(cat_cols) == 0 or len(num_cols) == 0:
-            lbl = tk.Label(self.chart_frame, text="Not enough data types to generate chart.")
-            lbl.pack()
+        cat = self.cb_cat.get()
+        val = self.cb_val.get()
+        op = self.cb_agg.get()
+
+        if not cat or not val:
+            messagebox.showwarning("Input Missing", "Select both columns.")
             return
 
-        # Default: Group by first categorical, Sum first numerical
-        group_col = cat_cols[0]
-        value_col = num_cols[0]
+        try:
+            # Clean data (ensure numeric)
+            clean_df = self.df.copy()
+            clean_df[val] = pd.to_numeric(clean_df[val], errors='coerce')
+            clean_df = clean_df.dropna(subset=[val])
 
-        # Create Pivot
-        self.pivot_df = self.df.groupby(group_col)[value_col].sum().sort_values(ascending=False)
+            # Group By
+            if op == "Sum":
+                self.pivot_df = clean_df.groupby(cat)[val].sum()
+            elif op == "Average":
+                self.pivot_df = clean_df.groupby(cat)[val].mean()
+            elif op == "Count":
+                self.pivot_df = clean_df.groupby(cat)[val].count()
+            elif op == "Max":
+                self.pivot_df = clean_df.groupby(cat)[val].max()
+            elif op == "Min":
+                self.pivot_df = clean_df.groupby(cat)[val].min()
 
-        # Generate Matplotlib Figure
-        fig, ax = plt.subplots(figsize=(5, 4), dpi=100)
-        self.pivot_df.plot(kind='bar', ax=ax, color='skyblue')
-        ax.set_title(f"Total {value_col} by {group_col}")
-        ax.set_ylabel(value_col)
-        ax.set_xlabel(group_col)
-        plt.tight_layout()
+            # Sort top 15
+            self.pivot_df = self.pivot_df.sort_values(ascending=False).head(15)
 
-        # Embed in Tkinter
-        canvas = FigureCanvasTkAgg(fig, master=self.chart_frame)
-        canvas.draw()
-        canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+            # Draw
+            for w in self.chart_container.winfo_children(): w.destroy()
 
-        # Store fig for export
-        self.current_fig = fig
+            fig, ax = plt.subplots(figsize=(6, 5), dpi=100)
+            self.pivot_df.plot(kind='bar', ax=ax, color='#3498db', alpha=0.9, edgecolor='#2980b9')
+            
+            ax.set_title(f"Top 15 {cat} by {op} ({val})", fontsize=11, fontweight='bold')
+            ax.set_ylabel(val)
+            plt.xticks(rotation=45, ha='right', fontsize=9)
+            plt.tight_layout()
+
+            canvas = FigureCanvasTkAgg(fig, master=self.chart_container)
+            canvas.draw()
+            canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+            
+            self.current_fig = fig
+            self.btn_export.config(state=tk.NORMAL)
+
+        except Exception as e:
+            messagebox.showerror("Analysis Failed", f"Error: {e}")
 
     def export_excel(self):
-        save_path = filedialog.asksaveasfilename(defaultextension=".xlsx", filetypes=[("Excel Files", "*.xlsx")])
-        if not save_path:
-            return
+        if self.current_fig is None: return
+        
+        path = filedialog.asksaveasfilename(defaultextension=".xlsx", filetypes=[("Excel Files", "*.xlsx")])
+        if not path: return
 
         try:
             wb = Workbook()
             
-            # --- Sheet 1: Raw Data ---
-            ws_data = wb.active
-            ws_data.title = "Raw Data"
+            # Sheet 1: Dashboard
+            ws = wb.active
+            ws.title = "Analysis Report"
             
-            for r in dataframe_to_rows(self.df, index=False, header=True):
-                ws_data.append(r)
+            ws["A1"] = "Executive Summary"
+            ws["A1"].font = Font(size=16, bold=True, color="2c3e50")
             
-            self.style_worksheet(ws_data)
-
-            # --- Sheet 2: Summary Report ---
-            ws_report = wb.create_sheet("Summary Report")
+            ws["A3"] = "Aggregated Data"
             
-            # Add Title
-            ws_report["A1"] = "Executive Summary"
-            ws_report["A1"].font = Font(size=16, bold=True, color="0000FF")
-            
-            # Add Pivot Data
-            ws_report["A3"] = "Pivot Table Analysis"
-            ws_report["A3"].font = Font(bold=True)
-            
-            # Write pivot table (reset index to make it a dataframe again)
-            pivot_reset = self.pivot_df.reset_index()
-            rows = dataframe_to_rows(pivot_reset, index=False, header=True)
-            
-            start_row = 4
+            # Pivot Table
+            rows = dataframe_to_rows(self.pivot_df.reset_index(), index=False, header=True)
             for r_idx, row in enumerate(rows, 1):
-                for c_idx, value in enumerate(row, 1):
-                    cell = ws_report.cell(row=start_row + r_idx - 1, column=c_idx, value=value)
-                    if r_idx == 1: # Header style
-                        cell.font = Font(bold=True, color="FFFFFF")
-                        cell.fill = PatternFill(start_color="4F81BD", end_color="4F81BD", fill_type="solid")
-
-            # --- Add Chart Image ---
-            # Save matplotlib figure to buffer
-            img_buffer = io.BytesIO()
-            self.current_fig.savefig(img_buffer, format='png')
-            img_buffer.seek(0)
+                for c_idx, val in enumerate(row, 1):
+                    cell = ws.cell(row=r_idx+3, column=c_idx, value=val)
+                    if r_idx == 1:
+                        cell.fill = PatternFill(start_color="3498db", end_color="3498db", fill_type="solid")
+                        cell.font = Font(color="white", bold=True)
             
-            # Add to Excel
-            img = XLImage(img_buffer)
-            img.anchor = "D4" # Place image next to data
-            ws_report.add_image(img)
+            # Insert Chart
+            img_buf = io.BytesIO()
+            self.current_fig.savefig(img_buf, format='png')
+            img_buf.seek(0)
+            img = XLImage(img_buf)
+            img.anchor = "E4"
+            ws.add_image(img)
 
-            wb.save(save_path)
-            messagebox.showinfo("Success", "Excel Report generated successfully!")
+            # Sheet 2: Statistics
+            ws_stats = wb.create_sheet("Statistics")
+            desc_df = self.df.describe()
+            rows_stat = dataframe_to_rows(desc_df.reset_index(), index=False, header=True)
+            
+            for r in rows_stat:
+                ws_stats.append(r)
+
+            wb.save(path)
+            messagebox.showinfo("Exported", f"Saved to {path}")
 
         except Exception as e:
-            messagebox.showerror("Error", f"Failed to save Excel: {e}")
-
-    def style_worksheet(self, ws):
-        """Applies basic styling to a worksheet header."""
-        # Header Styling
-        header_fill = PatternFill(start_color="DDDDDD", end_color="DDDDDD", fill_type="solid")
-        header_font = Font(bold=True)
-        
-        for cell in ws[1]:
-            cell.fill = header_fill
-            cell.font = header_font
-            cell.alignment = Alignment(horizontal='center')
-
-        # Auto-adjust column width (simple approximation)
-        for col in ws.columns:
-            max_length = 0
-            column = col[0].column_letter # Get the column name
-            for cell in col:
-                try:
-                    if len(str(cell.value)) > max_length:
-                        max_length = len(str(cell.value))
-                except:
-                    pass
-            adjusted_width = (max_length + 2)
-            ws.column_dimensions[column].width = adjusted_width
+            messagebox.showerror("Export Error", str(e))
 
 if __name__ == "__main__":
     root = tk.Tk()
